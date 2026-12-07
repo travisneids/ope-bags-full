@@ -32,6 +32,7 @@ function Mock.Reset()
 	Mock.sold = {}
 	Mock.settings = { categories = {}, settings = {}, controls = 0 }
 	Mock.blocked = {}
+	Mock.pickupPolicy = nil
 	items = ITEM_DB
 end
 
@@ -141,7 +142,32 @@ function C_Container.GetContainerItemQuestInfo(bag, slot)
 	return { isQuestItem = def and def.quest or false, questID = nil, isActive = false }
 end
 
+-- Forever blocked an addon's second PickupContainerItem inside one click
+-- (BugGrabber: ADDON_ACTION_BLOCKED, function "UNKNOWN()"). We don't know the
+-- exact rule, so Mock.pickupPolicy models two possibilities:
+--   "oneperevent": one Pickup/Split per hardware event, none outside one
+--   "blocked":     addons can never pick up or split items
+-- A blocked call does nothing and fires ADDON_ACTION_BLOCKED synchronously,
+-- then the caller carries on (it does not throw).
+local function PickupBlocked()
+	local policy = Mock.pickupPolicy
+	if not policy then
+		return false
+	end
+	local h = state.hardware
+	if policy == "oneperevent" and h and h.pickups < 1 then
+		h.pickups = h.pickups + 1
+		return false
+	end
+	Mock.blocked[#Mock.blocked + 1] = "protected pickup/split"
+	Mock.Fire("ADDON_ACTION_BLOCKED", "OpeBagsFull", "UNKNOWN()")
+	return true
+end
+
 function C_Container.PickupContainerItem(bag, slot)
+	if PickupBlocked() then
+		return
+	end
 	local s = Mock.Get(bag, slot)
 	local cur = state.cursor
 	if not cur then
@@ -175,6 +201,9 @@ function C_Container.PickupContainerItem(bag, slot)
 	state.cursor = nil
 end
 function C_Container.SplitContainerItem(bag, slot, amount)
+	if PickupBlocked() then
+		return
+	end
 	local s = Mock.Get(bag, slot)
 	assert(s and not s.locked and amount > 0 and amount <= s.count, "bad split")
 	assert(not state.cursor, "split with a full cursor")
@@ -238,7 +267,7 @@ end
 
 -- Runs fn as if from a mouse click / key press.
 function Mock.Hardware(fn, ...)
-	state.hardware = { deletes = 0 }
+	state.hardware = { deletes = 0, pickups = 0 }
 	local ok, err = pcall(fn, ...)
 	state.hardware = nil
 	if not ok then
@@ -269,6 +298,14 @@ end
 function GetTime()
 	return state.time
 end
+-- Mock.version is what the .toc's ## Version line says (nil = not stamped).
+C_AddOns = {
+	GetAddOnMetadata = function(_, field)
+		if field == "Version" then
+			return Mock.version or "@project-version@"
+		end
+	end,
+}
 function GetBuildInfo()
 	return "1.0.0", "1", "Jan 1 2026", state.interface
 end
@@ -289,6 +326,22 @@ ERR_INV_FULL = "Inventory is full."
 NUM_BAG_SLOTS = 4
 NUM_CONTAINER_FRAMES = 13
 UISpecialFrames = {}
+StaticPopupDialogs = {}
+Mock.popups = {}
+function StaticPopup_Show(which, text, _, data)
+	Mock.popups[#Mock.popups + 1] = { which = which, text = text, data = data, dialog = StaticPopupDialogs[which] }
+end
+-- Click the first button of the newest popup (or the second with accept=false).
+function Mock.AnswerPopup(accept)
+	local popup = table.remove(Mock.popups)
+	if popup and accept then
+		popup.dialog.OnAccept({}, popup.data)
+	end
+	return popup
+end
+function ReloadUI()
+	Mock.reloaded = true
+end
 
 print = function(...)
 	local parts = {}
@@ -307,7 +360,13 @@ end
 local KNOWN_EVENTS = {
 	ADDON_LOADED = true, PLAYER_LOGIN = true, UI_ERROR_MESSAGE = true, BAG_UPDATE_DELAYED = true,
 	ITEM_LOCK_CHANGED = true, MERCHANT_SHOW = true, MERCHANT_CLOSED = true,
+	ADDON_ACTION_BLOCKED = true, PLAYER_REGEN_ENABLED = true, PLAYER_REGEN_DISABLED = true,
+	GET_ITEM_INFO_RECEIVED = true,
 }
+
+function InCombatLockdown()
+	return Mock.state.combat == true
+end
 
 -- A permissive widget: remembers the calls tests care about, ignores the rest.
 local Widget = {}
@@ -321,7 +380,15 @@ Widget.__index = function(self, key)
 			return Mock.NewWidget()
 		end
 	end
-	return function() end
+	-- Unknown methods are no-ops that remember their calls in widget.calls.
+	return function(w, ...)
+		local calls = rawget(w, "calls")
+		if not calls then
+			calls = {}
+			rawset(w, "calls", calls)
+		end
+		calls[#calls + 1] = { key, ... }
+	end
 end
 function Widget:RegisterEvent(event)
 	if not KNOWN_EVENTS[event] then
@@ -373,6 +440,14 @@ end
 function Widget:IsShown()
 	return self.shown
 end
+-- Shown itself and every parent shown too, like the real client.
+function Widget:IsVisible()
+	if not self.shown then
+		return false
+	end
+	local parent = rawget(self, "parent")
+	return not parent or parent:IsVisible()
+end
 function Widget:SetText(text)
 	self.text = text
 end
@@ -381,6 +456,18 @@ function Widget:GetText()
 end
 function Widget:SetTextColor(r, g, b)
 	self.textColor = { r, g, b }
+end
+function Widget:SetChecked(checked)
+	self.checked = checked and true or false
+end
+function Widget:GetChecked()
+	return self.checked
+end
+function Widget:SetValue(value)
+	self.value = value
+end
+function Widget:GetValue()
+	return self.value
 end
 function Widget:SetEnabled(enabled)
 	self.enabled = enabled and true or false
@@ -534,6 +621,22 @@ local function Control()
 end
 Settings.CreateCheckbox = Control
 Settings.CreateSlider = Control
+Settings.CreateDropdown = function(category, setting, getOptions)
+	Mock.settings.dropdowns = Mock.settings.dropdowns or {}
+	Mock.settings.dropdowns[setting.variable] = getOptions
+	return Control()
+end
+Settings.CreateControlTextContainer = function()
+	local data = {}
+	return {
+		Add = function(_, value, label)
+			data[#data + 1] = { value = value, label = label }
+		end,
+		GetData = function()
+			return data
+		end,
+	}
+end
 function Settings.CreateSliderOptions(min, max, step)
 	return { min = min, max = max, step = step, SetLabelFormatter = function() end }
 end

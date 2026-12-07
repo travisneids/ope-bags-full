@@ -79,10 +79,14 @@ end
 local function Boot(opts)
 	opts = opts or {}
 	Mock.Reset()
+	Mock.popups, Mock.reloaded = {}, nil
 	DefineItems()
 	Mock.state.interface = opts.flavor == "era" and 11509 or 16001
 	Mock.CreateBagFrames(opts.flavor ~= "era")
 	_G.StashOrTrash = nil
+	_G.ElvUI = nil
+	_G.EllesmereUI = nil
+	_G.EUI_MainBagFrame, _G.ElvUI_ContainerFrame = nil, nil
 	OpeBagsFullDB = opts.db
 	Mock.SetBag(0, 16)
 	if opts.before then
@@ -125,7 +129,7 @@ end
 
 test("addon loads every .toc file and registers settings, slash command and bindings", function()
 	local ns, files = Boot()
-	eq(#files, 5, "toc file count")
+	eq(#files, 9, "toc file count")
 	ok(Mock.settings.registered, "settings category registered")
 	eq(Mock.settings.registered.name, "Ope! Bag's Full")
 	ok(SlashCmdList.OPEBAGSFULL, "slash command registered")
@@ -464,6 +468,111 @@ test("make room: combine first, then one trash per click until the goal is met",
 	eq(Mock.CountItem(SWORD), 1, "only what the goal needed")
 end)
 
+-- Forever blocks addons from a second PickupContainerItem inside one click
+-- (ADDON_ACTION_BLOCKED). Stacking must stop cleanly and not come back.
+local function StackedBags()
+	return {
+		db = { goal = 3 },
+		before = function()
+			Mock.Put(0, 1, FANG, 1)
+			Mock.Put(0, 2, FANG, 1)
+			Mock.Put(0, 3, WING, 1)
+			Mock.Put(0, 4, SWORD, 1)
+			Mock.Fill(0, FILLER)
+		end,
+	}
+end
+
+test("when the game blocks item moves, combining stops, puts the item back and turns itself off", function()
+	local ns = Boot(StackedBags())
+	ns.ShowPanel()
+	Mock.pickupPolicy = "oneperevent"
+	OpeBagsFullPanelAction:Click()
+	Settle()
+	eq(#Mock.blocked, 1, "blocked once, not on every timer step")
+	eq(ns.stacking, nil, "job stopped")
+	eq(GetCursorInfo(), nil, "item put back, not stuck on the cursor")
+	eq(Mock.CountItem(FANG), 2, "nothing lost")
+	contains(Mock.Output(), "blocked")
+	eq(#ns.PlanStacks(), 0, "no more stack plans")
+	ns.Refresh(true)
+	eq(OpeBagsFullPanelAction:GetText(), "Trash next (3 to go)", "make room falls back to trashing")
+	OpeBagsFullPanelAction:Click()
+	eq(#Mock.deleted, 1, "trashing (one pickup) still works")
+	eq(#Mock.blocked, 1)
+end)
+
+test("a blocked stack move is remembered for this client build only", function()
+	local ns = Boot(StackedBags())
+	Mock.pickupPolicy = "oneperevent"
+	Mock.Hardware(ns.CombineStacks)
+	Settle()
+	local saved = OpeBagsFullDB
+	ns = Boot({ db = saved, before = StackedBags().before })
+	eq(#ns.PlanStacks(), 0, "still off after a reload")
+	ns.db.stackBlock = "an older build"
+	ok(#ns.PlanStacks() > 0, "tried again after a patch")
+end)
+
+test("if the game blocks picking up items at all, trash next says so and deletes nothing", function()
+	local ns = Boot({ before = FullBagsWithJunk })
+	Mock.pickupPolicy = "blocked"
+	Mock.Hardware(ns.TrashNext)
+	eq(#Mock.deleted, 0)
+	eq(GetCursorInfo(), nil)
+	contains(Mock.Output(), "blocked")
+end)
+
+test("in combat Ope doesn't move items: make room trashes, stacks wait for combat to end", function()
+	local ns = Boot(StackedBags())
+	ns.ShowPanel()
+	Mock.state.combat = true
+	eq(#ns.Plan().moves, 0, "no stack plan in combat")
+	ns.Refresh(true)
+	eq(OpeBagsFullPanelAction:GetText(), "Trash next (3 to go)")
+	ns.CombineStacks()
+	contains(Mock.Output(), "Can't combine stacks in combat")
+	eq(ns.stacking, nil)
+	Mock.state.combat = false
+	Mock.Fire("PLAYER_REGEN_ENABLED")
+	Mock.RunTimers()
+	eq(OpeBagsFullPanelAction:GetText(), "Combine stacks (+1)", "stacks offered again after combat")
+	Mock.state.combat = true
+	OpeBagsFullPanelAction:Click()
+	eq(#Mock.deleted, 1, "back in combat the same click trashes instead of stacking")
+	eq(ns.stacking, nil)
+	eq(#Mock.blocked, 0)
+end)
+
+test("combining stops, and the cursor is cleared, if combat starts mid-job", function()
+	local ns = Boot({ before = function()
+		Mock.Put(0, 1, LINEN, 15)
+		Mock.Put(0, 2, LINEN, 10)
+		Mock.Put(0, 3, LINEN, 8)
+	end })
+	Mock.Hardware(ns.CombineStacks)
+	Mock.ServerTick()
+	Mock.state.combat = true
+	Settle()
+	eq(ns.stacking, nil)
+	eq(GetCursorInfo(), nil)
+	eq(Mock.CountItem(LINEN), 33, "nothing lost")
+	contains(Mock.Output(), "you're in combat")
+end)
+
+test("the installed version shows in /ope version; an unstamped checkout says dev build", function()
+	local ns = Boot({ before = FullBagsWithJunk })
+	eq(ns.Version(), "dev build")
+	SlashCmdList.OPEBAGSFULL("version")
+	contains(Mock.Output(), "Version dev build")
+	Mock.version = "v0.1.2"
+	eq(ns.Version(), "v0.1.2")
+	Mock.printed = {}
+	SlashCmdList.OPEBAGSFULL("version")
+	contains(Mock.Output(), "Version v0.1.2")
+	Mock.version = nil
+end)
+
 test("make room explains when the rules don't allow enough", function()
 	local ns = Boot({
 		db = { goal = 3 },
@@ -651,6 +760,74 @@ test("the Ope icon sits on the backpack window with the free slot count on it", 
 	ok(not button:IsShown(), "can be turned off")
 end)
 
+test("the Ope icon sits on other bag addons' windows (EllesmereUI Bags) and follows them", function()
+	local ns = Boot({ before = FullBagsWithJunk })
+	local ellesmere = Mock.NewWidget("EUI_MainBagFrame") -- created before our login, like the real one
+	ns.OnLogin()
+	local button = OpeBagsFullBagButton
+	ok(not button:IsShown(), "no bags open, no icon")
+	ellesmere:Show()
+	Mock.RunTimers()
+	ok(button:IsShown(), "shown with their window")
+	eq(button:GetParent(), ellesmere)
+	ellesmere:Hide()
+	Mock.RunTimers()
+	ok(not button:IsShown(), "gone when it closes")
+end)
+
+test("a Blizzard bag frame that is 'shown' but parked in a hidden parent doesn't get the icon", function()
+	-- EllesmereUI Bags reparents Blizzard's bag frames to a hidden container.
+	-- They still report IsShown() but can't be seen, so the icon must not go there.
+	local ns = Boot({ before = FullBagsWithJunk })
+	local hiddenParent = Mock.NewWidget() -- never shown
+	ContainerFrameCombinedBags:SetParent(hiddenParent)
+	ContainerFrame3:SetID(0)
+	ContainerFrame3:SetParent(hiddenParent)
+	local ellesmere = Mock.NewWidget("EUI_MainBagFrame")
+	ns.OnLogin()
+	ContainerFrameCombinedBags:Show()
+	ContainerFrame3:Show()
+	ellesmere:Show()
+	Mock.RunTimers()
+	eq(OpeBagsFullBagButton:GetParent(), ellesmere, "goes on the window you can actually see")
+	ok(OpeBagsFullBagButton:IsVisible())
+end)
+
+test("bag addons that are created late are still found", function()
+	local ns = Boot({ before = FullBagsWithJunk })
+	ns.OnLogin()
+	local late = Mock.NewWidget("ElvUI_ContainerFrame") -- appears after login
+	late:Show() -- no hook yet, so nothing told us
+	ns.AttachBagButton() -- any refresh finds it and starts following it
+	eq(OpeBagsFullBagButton:GetParent(), late)
+	late:Hide()
+	Mock.RunTimers()
+	ok(not OpeBagsFullBagButton:IsShown(), "and notices it closing")
+end)
+
+test("floating icon: stays on screen for unknown bag addons, remembers where it was dragged", function()
+	local ns = Boot({ before = FullBagsWithJunk })
+	ns.OnLogin()
+	local button = OpeBagsFullBagButton
+	ok(not button:IsShown(), "off by default when no bag window is open")
+	ns.db.floatingBagButton = true
+	ns.Refresh(true)
+	ok(button:IsShown(), "shown without any bag window")
+	eq(button:GetParent(), UIParent)
+	ok(button.floating)
+	button.scripts.OnDragStart(button)
+	button.scripts.OnDragStop(button)
+	ok(ns.db.bagButtonPoint, "position saved after a drag")
+	ContainerFrame3:SetID(0)
+	ContainerFrame3:Show()
+	Mock.RunTimers()
+	eq(button:GetParent(), ContainerFrame3, "a real bag window wins when one is open")
+	ok(not button.floating)
+	ns.db.showBagButton = false
+	ns.Refresh(true)
+	ok(not button:IsShown(), "the main switch still turns it off")
+end)
+
 test("Ope button: click opens the panel, shift-click trashes one item", function()
 	local ns = Boot({ before = FullBagsWithJunk })
 	ns.CreateBagButton()
@@ -661,7 +838,7 @@ test("Ope button: click opens the panel, shift-click trashes one item", function
 	Mock.state.shift = false
 	eq(#Mock.deleted, 1)
 	OpeBagsFullBagButton:Click("RightButton")
-	ok(Mock.settings.opened, "right-click opens options")
+	ok(OpeBagsFullSettings:IsShown(), "right-click opens the settings window")
 end)
 
 test("panel lists the cheapest items; Keep protects one", function()
@@ -726,6 +903,312 @@ test("settings panel covers every setting", function()
 	eq(Mock.settings.controls, expected)
 end)
 
+---------------------------------------------------------------------------
+-- Keep and junk list manager
+---------------------------------------------------------------------------
+
+test("list manager shows each list A to Z, loading items last", function()
+	Mock.DefineItem(9999, { name = "Far Away Thing", quality = 1, price = 1, uncached = true })
+	local ns = Boot({ db = { keep = { [LINEN] = true, [FANG] = true, [RING] = true, [9999] = true }, trash = { [WING] = true } } })
+	local entries = ns.ListEntries("keep")
+	eq(#entries, 4)
+	eq(entries[1].itemID, FANG, "Broken Fang")
+	eq(entries[2].itemID, RING, "Jade Ring")
+	eq(entries[3].itemID, LINEN, "Linen Cloth")
+	eq(entries[4].itemID, 9999, "uncached item last")
+	ok(Mock.requested > 0, "unloaded item data requested")
+	ns.ShowLists("keep")
+	local window = OpeBagsFullLists
+	ok(window:IsShown())
+	eq(window.rows[1].entry.itemID, FANG)
+	eq(window.rows[4].entry.itemID, 9999)
+	ok(not window.rows[5]:IsShown(), "only as many rows as items")
+	eq(window.tabs.keep:GetText(), "Keep (4)")
+	eq(window.tabs.trash:GetText(), "Junk (1)")
+	eq(window.count:GetText(), "1-4 of 4")
+	window.tabs.trash:Click()
+	eq(window.rows[1].entry.itemID, WING)
+	eq(window.clear:GetText(), "Clear junk list")
+	ok(table.concat(UISpecialFrames, ","):find("OpeBagsFullLists", 1, true), "Esc closes it")
+end)
+
+test("list manager: remove one item, clear a list, undo the clear", function()
+	local ns = Boot({ db = { keep = { [LINEN] = true, [FANG] = true, [RING] = true } } })
+	ns.ShowLists("keep")
+	local window = OpeBagsFullLists
+	window.rows[1].remove:Click() -- Broken Fang
+	Mock.RunTimers()
+	eq(ns.db.keep[FANG], nil)
+	ok(ns.db.keep[RING] and ns.db.keep[LINEN], "the others stay")
+	eq(window.rows[1].entry.itemID, RING, "list redrew")
+
+	window.clear:Click()
+	ok(next(ns.db.keep), "nothing is cleared until the player confirms")
+	contains(Mock.popups[#Mock.popups].text, "Clear all 2 items from your keep list?")
+	Mock.AnswerPopup(false) -- Cancel
+	ok(next(ns.db.keep), "cancel keeps the list")
+	window.clear:Click()
+	Mock.AnswerPopup(true)
+	eq(next(ns.db.keep), nil, "cleared")
+	Mock.RunTimers()
+	ok(window.empty:IsShown(), "empty message")
+	eq(window.clear:IsEnabled(), false)
+	eq(window.undo:IsEnabled(), true)
+	contains(Mock.Output(), "Cleared 2 items from your keep list")
+
+	window.undo:Click()
+	Mock.RunTimers()
+	ok(ns.db.keep[RING] and ns.db.keep[LINEN], "restored")
+	eq(ns.db.keep[FANG], nil, "the one removed earlier stays removed")
+	eq(window.undo:IsEnabled(), false, "nothing more to undo")
+end)
+
+test("list manager: add by item ID or link", function()
+	local ns = Boot()
+	ns.ShowLists("trash")
+	local window = OpeBagsFullLists
+	window.box:SetText("not an item")
+	window.add:Click()
+	contains(Mock.Output(), "Type an item ID")
+	eq(next(ns.db.trash), nil)
+	window.box:SetText("|cff9d9d9d|Hitem:101::::::::|h[Torn Wing]|h|r")
+	window.add:Click()
+	ok(ns.db.trash[WING], "added from a link")
+	window.box:SetText(tostring(SWORD))
+	window.add:Click()
+	ok(ns.db.trash[SWORD], "added from an ID")
+end)
+
+test("list slash commands: open the window, print, clear and undo", function()
+	local ns = Boot({ db = { keep = { [LINEN] = true }, trash = { [WING] = true, [FANG] = true } } })
+	Mock.Slash("lists")
+	ok(OpeBagsFullLists:IsShown())
+	Mock.Slash("lists")
+	ok(not OpeBagsFullLists:IsShown(), "toggles")
+	Mock.Slash("lists print")
+	contains(Mock.Output(), "Keep: ")
+	contains(Mock.Output(), "Junk: ")
+	Mock.Slash("clear")
+	contains(Mock.Output(), "Say which list")
+	eq(next(ns.db.trash) ~= nil, true, "nothing cleared without a list name")
+	Mock.Slash("clear junk")
+	eq(next(ns.db.trash), nil)
+	contains(Mock.Output(), "Cleared 2 items from your junk list")
+	Mock.Slash("clear junk")
+	contains(Mock.Output(), "already empty")
+	Mock.Slash("undo")
+	ok(ns.db.trash[WING] and ns.db.trash[FANG], "undo restores")
+	Mock.Slash("undo")
+	contains(Mock.Output(), "Nothing to undo")
+	ok(ns.db.keep[LINEN], "keep list untouched")
+end)
+
+test("the panel has a Lists button", function()
+	local ns = Boot()
+	ns.ShowPanel()
+	OpeBagsFullPanel.lists:Click()
+	ok(OpeBagsFullLists:IsShown())
+end)
+
+---------------------------------------------------------------------------
+-- Themes
+---------------------------------------------------------------------------
+
+local function LastCall(widget, name)
+	local calls = rawget(widget, "calls") or {}
+	for i = #calls, 1, -1 do
+		if calls[i][1] == name then
+			return calls[i]
+		end
+	end
+end
+
+local function CalledWith(calls, name, frame)
+	for _, c in ipairs(calls) do
+		if c[1] == name and c[2] == frame then
+			return true
+		end
+	end
+	return false
+end
+
+-- A stand-in for ElvUI: E = unpack(ElvUI); S = E:GetModule("Skins").
+local function FakeElvUI()
+	local calls = {}
+	local S = {}
+	for _, name in ipairs({ "HandleButton", "HandleCloseButton", "HandleEditBox", "HandleFrame" }) do
+		S[name] = function(_, frame)
+			calls[#calls + 1] = { name, frame }
+		end
+	end
+	_G.ElvUI = { { GetModule = function(_, module) return module == "Skins" and S or nil end } }
+	return calls
+end
+
+-- A stand-in for EllesmereUI. Returns the skin object it will hand us and a
+-- function that plays the "login" callback.
+local function FakeEllesmere()
+	local fake = { calls = {} }
+	local S = { apiVersion = 4 }
+	for _, name in ipairs({ "Shell", "Button", "CloseButton", "EditBox" }) do
+		S[name] = function(frame)
+			fake.calls[#fake.calls + 1] = { name, frame }
+		end
+	end
+	_G.EllesmereUI = { RegisterSkin = function(addon, fn) fake.addon, fake.callback = addon, fn end }
+	function fake.login()
+		fake.callback(S)
+	end
+	return fake
+end
+
+test("with no UI suite installed the theme is Classic and the panel keeps Blizzard's look", function()
+	local ns = Boot()
+	eq(ns.ResolveTheme(), "classic")
+	ns.CreatePanel()
+	local c = LastCall(OpeBagsFullPanel, "SetBackdropColor")
+	eq(c[2], 1)
+	eq(LastCall(OpeBagsFullPanel, "SetBackdrop")[2].edgeFile, "Interface\\DialogFrame\\UI-DialogBox-Border")
+end)
+
+test("built-in themes restyle live windows and Classic restores them", function()
+	local ns = Boot()
+	ns.CreatePanel()
+	ns.CreateLists()
+	ok(ns.SetTheme("dark"))
+	eq(ns.activeTheme, "dark")
+	local bg = LastCall(OpeBagsFullPanel, "SetBackdropColor")
+	ok(bg[2] < 0.1 and bg[5] > 0.9, "dark background")
+	eq(LastCall(OpeBagsFullPanel, "SetBackdrop")[2].bgFile, "Interface\\Buttons\\WHITE8X8")
+	ok(LastCall(OpeBagsFullLists, "SetBackdropColor")[2] < 0.1, "the lists window follows the theme too")
+	eq(OpeBagsFullPanel.title.textColor[1] > 0.8, true, "title recolored")
+	ok(ns.SetTheme("modern"))
+	eq(LastCall(OpeBagsFullPanel, "SetBackdropBorderColor")[2] > 0.5, true, "gold edge")
+	ok(ns.SetTheme("classic"))
+	eq(LastCall(OpeBagsFullPanel, "SetBackdropColor")[2], 1, "back to Blizzard's colors")
+	eq(OpeBagsFullPanel.title.textColor[3], 0, "gold title again")
+	eq(ns.db.theme, "classic", "choice is saved")
+end)
+
+test("windows made after the theme is chosen come out themed", function()
+	local ns = Boot({ db = { theme = "dark" } })
+	ns.CreatePanel()
+	ok(LastCall(OpeBagsFullPanel, "SetBackdropColor")[2] < 0.1)
+	ns.CreateBagButton()
+	eq(OpeBagsFullBagButton.Border.calls ~= nil, true, "icon border tinted")
+end)
+
+test("themes that aren't installed can't be picked and fall back", function()
+	local ns = Boot()
+	eq(ns.SetTheme("elvui"), false)
+	eq(ns.SetTheme("nonsense"), false)
+	eq(ns.db.theme, "auto")
+	ns.db.theme = "ellesmere"
+	eq(ns.ResolveTheme(), "classic", "a saved choice that went missing falls back")
+	Mock.Slash("theme dark")
+	eq(ns.activeTheme, "dark")
+	Mock.Slash("theme elvui")
+	contains(Mock.Output(), "No theme called")
+	Mock.printed = {}
+	Mock.Slash("theme")
+	contains(Mock.Output(), "classic|modern|dark")
+	lacks(Mock.Output(), "elvui")
+end)
+
+test("ElvUI: Automatic picks it up and its own skinning styles our frames", function()
+	local calls
+	local ns = Boot({ before = function() calls = FakeElvUI() end })
+	eq(ns.ResolveTheme(), "elvui")
+	ns.ShowPanel()
+	ns.ShowLists("keep")
+	local panel, lists = OpeBagsFullPanel, OpeBagsFullLists
+	eq(LastCall(panel, "SetTemplate")[2], "Transparent")
+	eq(LastCall(lists, "SetTemplate")[2], "Transparent")
+	ok(CalledWith(calls, "HandleButton", panel.action), "main button")
+	ok(CalledWith(calls, "HandleButton", panel.lists), "Lists button")
+	ok(CalledWith(calls, "HandleButton", lists.tabs.keep), "tab")
+	ok(CalledWith(calls, "HandleButton", panel.rows[1].keep), "row Keep button")
+	ok(CalledWith(calls, "HandleButton", lists.rows[1].remove), "row Remove button")
+	ok(CalledWith(calls, "HandleEditBox", lists.box), "edit box")
+	ok(CalledWith(calls, "HandleCloseButton", lists.close), "close button")
+	local choices = ns.ThemeChoices()
+	eq(choices[#choices][1], "elvui", "offered in the dropdown")
+end)
+
+test("ElvUI skinning can't be undone, so switching away asks for a /reload once", function()
+	local ns = Boot({ before = FakeElvUI })
+	ns.CreatePanel()
+	local before = LastCall(OpeBagsFullPanel, "SetBackdropColor")
+	ok(ns.SetTheme("dark"))
+	eq(LastCall(OpeBagsFullPanel, "SetBackdropColor"), before, "ElvUI's frame wasn't restyled on top")
+	eq(#Mock.popups, 1, "offers a reload")
+	contains(Mock.popups[1].text, "reload")
+	ns.SetTheme("dark") -- same choice again: nothing new to reload for
+	eq(#Mock.popups, 1, "not asked again for the same theme")
+	ns.SetTheme("classic")
+	eq(#Mock.popups, 2, "asked again on the next theme change, even after Later")
+	ok(not Mock.reloaded, "not reloaded until the player agrees")
+	Mock.AnswerPopup(true)
+	ok(Mock.reloaded, "Reload now reloads the UI")
+end)
+
+test("a broken ElvUI doesn't break Ope", function()
+	local ns = Boot({ before = function()
+		_G.ElvUI = { { GetModule = function() error("boom") end } }
+	end })
+	eq(ns.ResolveTheme(), "classic")
+	ns.CreatePanel()
+	ok(OpeBagsFullPanel)
+end)
+
+test("EllesmereUI: registers for its skin callback and uses it once it arrives", function()
+	local fake
+	local ns = Boot({ before = function() fake = FakeEllesmere() end })
+	eq(fake.addon, "OpeBagsFull", "registered at login")
+	eq(ns.ResolveTheme(), "classic", "not available until Ellesmere runs our callback")
+	ns.ShowPanel()
+	fake.login()
+	eq(ns.activeTheme, "ellesmere", "existing windows are picked up")
+	ok(CalledWith(fake.calls, "Shell", OpeBagsFullPanel), "panel shell")
+	ok(CalledWith(fake.calls, "Button", OpeBagsFullPanel.action), "button")
+	ns.ShowLists("keep")
+	ok(CalledWith(fake.calls, "Shell", OpeBagsFullLists), "windows made later too")
+	ok(CalledWith(fake.calls, "CloseButton", OpeBagsFullLists.close), "close button")
+	ok(CalledWith(fake.calls, "EditBox", OpeBagsFullLists.box), "edit box")
+end)
+
+test("with both suites installed, Automatic picks ElvUI; either can be chosen", function()
+	local ns = Boot({ before = function()
+		FakeElvUI()
+		_G.EllesmereUI = nil
+	end })
+	eq(ns.ResolveTheme(), "elvui")
+	ns.db.theme = "dark"
+	eq(ns.ResolveTheme(), "dark", "a chosen built-in theme wins over Automatic")
+	ns.db.theme = "auto"
+	eq(ns.ResolveTheme(), "elvui")
+end)
+
+test("the theme dropdown lists what this install can use", function()
+	local ns = Boot()
+	local options = Mock.settings.dropdowns.OPEBAGSFULL_THEME()
+	local values = {}
+	for _, o in ipairs(options) do
+		values[#values + 1] = o.value
+	end
+	eq(table.concat(values, ","), "auto,classic,modern,dark")
+	Mock.settings.settings.OPEBAGSFULL_THEME.tbl.theme = "dark"
+	Mock.settings.settings.OPEBAGSFULL_THEME.onChange()
+	eq(ns.activeTheme, "dark", "changing the setting applies it")
+end)
+
+test("themes work on Classic Era too", function()
+	local ns = Boot({ flavor = "era" })
+	ns.CreatePanel()
+	ok(ns.SetTheme("dark"))
+	ok(LastCall(OpeBagsFullPanel, "SetBackdropColor")[2] < 0.1)
+end)
+
 test("money is formatted with coin colors and empty units left out", function()
 	local ns = Boot()
 	eq(ns.FormatMoney(0), "0|cffeda55fc|r")
@@ -736,6 +1219,126 @@ end)
 ---------------------------------------------------------------------------
 -- Run
 ---------------------------------------------------------------------------
+
+test("background opacity scales the Classic, Modern and Dark backdrops", function()
+	local ns = Boot()
+	ns.CreatePanel()
+	eq(LastCall(OpeBagsFullPanel, "SetBackdropColor")[5], 1, "classic starts opaque")
+	ns.db.bgOpacity = 40
+	ns.ApplyTheme()
+	eq(LastCall(OpeBagsFullPanel, "SetBackdropColor")[5], 0.4, "classic follows the setting")
+	ns.SetTheme("dark")
+	local dark = LastCall(OpeBagsFullPanel, "SetBackdropColor")[5]
+	ok(dark > 0.38 and dark < 0.4, "dark = its own alpha x the setting")
+	ns.ShowLists()
+	ns.ApplyTheme()
+	ok(LastCall(OpeBagsFullLists, "SetBackdropColor")[5] < 0.4, "the lists window too")
+end)
+
+test("settings window: controls reflect and change the saved settings live", function()
+	local ns = Boot({ db = { includeCommon = true, goal = 7 } })
+	Mock.Slash("options")
+	local window = OpeBagsFullSettings
+	ok(window:IsShown(), "/ope options opens it")
+	ok(table.concat(UISpecialFrames, ","):find("OpeBagsFullSettings", 1, true), "Esc closes it")
+	-- find controls by what they do
+	local checks, sliders = {}, {}
+	for _, f in ipairs(Mock.frames) do
+		if f.scripts.OnClick and rawget(f, "checked") ~= nil then
+			checks[#checks + 1] = f
+		end
+		if f.scripts.OnValueChanged then
+			sliders[#sliders + 1] = f
+		end
+	end
+	eq(#checks, 9, "nine checkboxes")
+	eq(#sliders, 3, "three sliders")
+	local function Check(i, on)
+		checks[i]:SetChecked(on)
+		checks[i].scripts.OnClick(checks[i])
+	end
+	eq(checks[1]:GetChecked(), true, "includeCommon shown as saved")
+	Check(1, false)
+	eq(ns.db.includeCommon, false, "unticking saves at once")
+	Check(1, true)
+	eq(ns.db.includeCommon, true)
+	eq(sliders[1]:GetValue(), 7, "goal slider shows the saved goal")
+	sliders[1].scripts.OnValueChanged(sliders[1], 12)
+	eq(ns.db.goal, 12, "dragging the goal slider saves it")
+	ns.SetGoal(5) -- changed from the panel's +/- instead
+	eq(sliders[1]:GetValue(), 5, "the window follows changes made elsewhere")
+end)
+
+test("settings window: the opacity slider and theme dropdown restyle live windows", function()
+	local ns = Boot()
+	ns.CreatePanel()
+	ns.ShowSettings()
+	local opacity, theme
+	for _, f in ipairs(Mock.frames) do
+		if f.scripts.OnValueChanged and f.value == 100 then
+			opacity = f
+		end
+		if rawget(f, "text") == "Automatic (Classic)" then
+			theme = f
+		end
+	end
+	ok(opacity and theme, "found the controls")
+	opacity.scripts.OnValueChanged(opacity, 40)
+	eq(LastCall(OpeBagsFullPanel, "SetBackdropColor")[5], 0.4, "the open panel changed as the slider moved")
+
+	local function Rows()
+		local rows = {}
+		for _, f in ipairs(Mock.frames) do
+			if rawget(f, "key") and f.shown and f.scripts.OnClick then
+				rows[#rows + 1] = f
+			end
+		end
+		return rows
+	end
+	ok(not OpeBagsFullThemeMenu, "closed until asked for")
+	theme:Click()
+	ok(OpeBagsFullThemeMenu:IsShown(), "click opens the list")
+	local labels = {}
+	for _, row in ipairs(Rows()) do
+		labels[#labels + 1] = row.text:GetText()
+	end
+	eq(table.concat(labels, ","), "Automatic (Classic),Classic,Modern,Dark")
+	Rows()[3]:Click() -- Modern
+	eq(ns.db.theme, "modern")
+	ok(not OpeBagsFullThemeMenu:IsShown(), "picking closes the list")
+	eq(theme:GetText(), "Modern", "the button shows the choice")
+	theme:Click()
+	Rows()[1]:Click() -- Automatic
+	eq(ns.db.theme, "auto")
+	eq(theme:GetText(), "Automatic (Classic)")
+	theme:Click()
+	OpeBagsFullSettings:Hide()
+	ok(not OpeBagsFullThemeMenu:IsShown(), "closing the window closes the list")
+end)
+
+test("icon picker: choosing an icon changes the bag button and is remembered", function()
+	local ns = Boot({ before = FullBagsWithJunk })
+	ns.db.floatingBagButton = true
+	ns.OnLogin()
+	Mock.Slash("icons")
+	ok(OpeBagsFullIcons:IsShown(), "/ope icons opens the picker")
+	local cells = {}
+	for _, f in ipairs(Mock.frames) do
+		if rawget(f, "value") and f.scripts.OnClick then
+			cells[#cells + 1] = f
+		end
+	end
+	ok(#cells >= 10, "a grid of choices")
+	local button = OpeBagsFullBagButton
+	cells[3]:Click()
+	eq(ns.db.bagIcon, cells[3].value, "saved")
+	eq(LastCall(button.Icon, "SetTexture")[2], cells[3].value, "the icon on the bags follows the choice")
+	cells[1]:Click() -- number only
+	eq(ns.db.bagIcon, "number")
+	ok(LastCall(button.Icon, "SetColorTexture"), "flat square, no picture")
+	Mock.Slash("icons")
+	ok(not OpeBagsFullIcons:IsShown(), "toggles")
+end)
 
 local passed = 0
 for _, t in ipairs(tests) do

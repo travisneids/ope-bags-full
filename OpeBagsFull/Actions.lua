@@ -27,6 +27,51 @@ local function CursorBusy()
 end
 
 ---------------------------------------------------------------------------
+-- When the game blocks us
+---------------------------------------------------------------------------
+
+-- WoW Forever blocks addons from moving items around with the cursor (seen as
+-- ADDON_ACTION_BLOCKED on the second PickupContainerItem of a stack move).
+-- The exact rule isn't documented, so we react to it instead of guessing: stop,
+-- put the item back, and stop planning stack moves on this client build (a
+-- patch may lift the block, so a new build tries again). The block is saved
+-- under db.stackBlock, which is deliberately not in ns.defaults.
+local function BuildNumber()
+	return tostring((select(2, GetBuildInfo())) or "?")
+end
+
+function ns.StacksBlocked()
+	return ns.db ~= nil and ns.db.stackBlock == BuildNumber()
+end
+
+local blockedTold = {}
+local function TellOnce(key, message)
+	if not blockedTold[key] then
+		blockedTold[key] = true
+		ns.Print(message)
+	end
+end
+
+ns.RegisterEvent("ADDON_ACTION_BLOCKED", function(_, addon)
+	if addon ~= ns.addonName then
+		return
+	end
+	if ns.stacking then
+		ns.stacking = nil -- the pending timer sees this and stops
+		if CursorHasItem and CursorHasItem() then
+			ClearCursor()
+		end
+		ns.db.stackBlock = BuildNumber()
+		TellOnce("stack", "The game blocked Ope from moving items, so it can't combine stacks on this version. Make room will trash instead.")
+		if ns.Refresh then
+			ns.Refresh()
+		end
+	elseif ns.trashing then
+		TellOnce("trash", "The game blocked Ope from picking up items, so it can't trash here. Please report this on the addon page.")
+	end
+end)
+
+---------------------------------------------------------------------------
 -- Trash (one stack per click)
 ---------------------------------------------------------------------------
 
@@ -46,7 +91,9 @@ function ns.TrashNext()
 		ns.SellItems({ item })
 		return item
 	end
+	ns.trashing = true
 	C_Container.PickupContainerItem(item.bag, item.slot)
+	ns.trashing = nil
 	local kind, cursorID = GetCursorInfo()
 	if kind ~= "item" or cursorID ~= item.itemID then
 		-- Something else ended up on the cursor; put it back, delete nothing.
@@ -192,6 +239,10 @@ function ns.CombineStacks()
 		ns.Print("You're holding something - put it down first.")
 		return
 	end
+	if ns.InCombat() then
+		ns.Print("Can't combine stacks in combat.")
+		return
+	end
 	local moves = ns.PlanStacks()
 	if #moves == 0 then
 		return
@@ -215,6 +266,9 @@ function ns.CombineStacks()
 	local function Step()
 		if ns.stacking ~= job then
 			return
+		end
+		if ns.InCombat() then
+			return Finish("Combining stacks stopped: you're in combat.")
 		end
 		local move = job.moves[job.index]
 		if not move then
