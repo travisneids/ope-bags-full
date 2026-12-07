@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
 
 - Choose the picture on the Ope icon with `/ope icons`: our own bag artwork (the
   default), "number only", or a handful of game icons.
