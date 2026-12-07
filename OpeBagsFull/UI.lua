@@ -36,6 +36,7 @@ local function CreateRow(parent, index)
 	row.keep:SetSize(46, 18)
 	row.keep:SetPoint("RIGHT", 0, 0)
 	row.keep:SetText("Keep")
+	ns.Skin("button", row.keep)
 	row.keep:SetScript("OnClick", function()
 		if row.item then
 			ns.SetListed("keep", row.item.itemID, true)
@@ -110,6 +111,7 @@ function ns.CreatePanel()
 
 	local close = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
 	close:SetPoint("TOPRIGHT", -6, -6)
+	ns.Skin("close", close)
 
 	panel.status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	panel.status:SetPoint("TOPLEFT", 20, -46)
@@ -120,12 +122,14 @@ function ns.CreatePanel()
 	panel.plus:SetSize(22, 20)
 	panel.plus:SetPoint("TOPRIGHT", -20, -42)
 	panel.plus:SetText("+")
+	ns.Skin("button", panel.plus)
 	panel.goal = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	panel.goal:SetPoint("RIGHT", panel.plus, "LEFT", -6, 0)
 	panel.minus = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
 	panel.minus:SetSize(22, 20)
 	panel.minus:SetPoint("RIGHT", panel.goal, "LEFT", -6, 0)
 	panel.minus:SetText("-")
+	ns.Skin("button", panel.minus)
 	panel.goalLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	panel.goalLabel:SetPoint("RIGHT", panel.minus, "LEFT", -6, 0)
 	panel.goalLabel:SetText("Goal")
@@ -150,16 +154,34 @@ function ns.CreatePanel()
 	panel.empty:SetWidth(270)
 
 	panel.options = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-	panel.options:SetSize(80, 26)
+	panel.options:SetSize(64, 26)
 	panel.options:SetPoint("BOTTOMLEFT", 18, 18)
 	panel.options:SetText("Options")
+	ns.Skin("button", panel.options)
 	panel.options:SetScript("OnClick", function()
 		ns.OpenSettings()
 	end)
 
+	panel.lists = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+	panel.lists:SetSize(56, 26)
+	panel.lists:SetPoint("LEFT", panel.options, "RIGHT", 4, 0)
+	panel.lists:SetText("Lists")
+	ns.Skin("button", panel.lists)
+	panel.lists:SetScript("OnClick", function()
+		ns.ToggleLists()
+	end)
+	panel.lists:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText("Keep and junk lists")
+		GameTooltip:AddLine("See, add and remove items you never want trashed or always want treated as junk.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	panel.lists:SetScript("OnLeave", HideTooltip)
+
 	panel.action = CreateFrame("Button", "OpeBagsFullPanelAction", panel, "UIPanelButtonTemplate")
-	panel.action:SetSize(196, 26)
+	panel.action:SetSize(150, 26)
 	panel.action:SetPoint("BOTTOMRIGHT", -18, 18)
+	ns.Skin("button", panel.action)
 	panel.action:SetScript("OnClick", function()
 		ns.MakeRoom()
 	end)
@@ -167,6 +189,7 @@ function ns.CreatePanel()
 	panel:SetScript("OnShow", function()
 		ns.Refresh(true)
 	end)
+	ns.Skin("panel", panel) -- last: the title and backdrop exist by now
 	return panel
 end
 
@@ -270,15 +293,38 @@ end
 
 local function BagButtonTooltip(self)
 	GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-	GameTooltip:SetText(ns.TITLE)
+	GameTooltip:SetText(ns.TITLE .. " |cff888888" .. ns.Version() .. "|r")
 	GameTooltip:AddLine(("%d free bag slots"):format(ns.FreeSlots()), 1, 1, 1)
 	GameTooltip:AddLine("Click: make room", 0.8, 0.8, 0.8)
 	GameTooltip:AddLine("Shift-click: trash the cheapest item", 0.8, 0.8, 0.8)
 	GameTooltip:AddLine("Right-click: options", 0.8, 0.8, 0.8)
+	if bagButton and bagButton.floating then
+		GameTooltip:AddLine("Drag: move this icon", 0.8, 0.8, 0.8)
+	end
 	GameTooltip:Show()
 end
 
 local BAG_BUTTON_SIZE = 32
+
+-- The picture on the Ope icon: a game icon (a texture path) or "number", just
+-- the free slot count on a flat square. Chosen with /ope icons.
+function ns.ApplyBagIcon()
+	local icon = bagButton and bagButton.Icon
+	if not icon then
+		return
+	end
+	local choice = ns.db and ns.db.bagIcon or ns.ICON
+	if choice == "number" then
+		icon:SetColorTexture(0.08, 0.08, 0.1, 0.95)
+	else
+		icon:SetTexture(choice)
+		if choice == ns.CUSTOM_ICON then
+			icon:SetTexCoord(0, 1, 0, 1) -- our art already has its own edge
+		else
+			icon:SetTexCoord(0.07, 0.93, 0.07, 0.93) -- trims the game icons' rim
+		end
+	end
+end
 
 function ns.CreateBagButton()
 	if bagButton then
@@ -290,14 +336,15 @@ function ns.CreateBagButton()
 	bagButton:SetSize(BAG_BUTTON_SIZE, BAG_BUTTON_SIZE)
 	local icon = bagButton:CreateTexture(nil, "BACKGROUND")
 	icon:SetAllPoints()
-	icon:SetTexture(ns.ICON)
-	icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 	bagButton.Icon = icon
+	ns.ApplyBagIcon()
 	-- The border art is 64px for a 36px button.
 	local border = bagButton:CreateTexture(nil, "ARTWORK")
 	border:SetTexture("Interface\\Buttons\\UI-Quickslot2")
 	border:SetSize(BAG_BUTTON_SIZE * 64 / 36, BAG_BUTTON_SIZE * 64 / 36)
 	border:SetPoint("CENTER")
+	bagButton.Border = border
+	ns.Skin("bagbutton", bagButton)
 	bagButton:SetPushedTexture("Interface\\Buttons\\UI-Quickslot-Depress")
 	bagButton:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
 	local count = bagButton:CreateFontString(nil, "OVERLAY", "NumberFontNormalLarge")
@@ -315,31 +362,109 @@ function ns.CreateBagButton()
 			ns.TogglePanel()
 		end
 	end)
+	-- Only the floating icon can be dragged; on a bag window it follows the window.
+	bagButton:SetMovable(true)
+	bagButton:SetClampedToScreen(true)
+	bagButton:RegisterForDrag("LeftButton")
+	bagButton:SetScript("OnDragStart", function(self)
+		if self.floating then
+			self:StartMoving()
+		end
+	end)
+	bagButton:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing()
+		if self.floating then
+			local point, _, relativePoint, x, y = self:GetPoint()
+			ns.db.bagButtonPoint = { point, relativePoint, x, y }
+		end
+	end)
 	bagButton:SetScript("OnEnter", BagButtonTooltip)
 	bagButton:SetScript("OnLeave", HideTooltip)
 	bagButton:Hide()
 	return bagButton
 end
 
+-- Main bag windows of other bag addons we know the frame name of (the first one
+-- that exists and is open wins). Anything else can use the floating icon.
+local OTHER_BAG_FRAMES = {
+	"EUI_MainBagFrame", -- EllesmereUI Bags
+	"ElvUI_ContainerFrame", -- ElvUI
+	"AdiBagsContainer1", -- AdiBags
+	"ARKINV_Frame1", -- ArkInventory
+	"Baganator_SingleViewBackpackViewFrame", -- Baganator
+	"Baganator_CategoryViewBackpackViewFrame",
+	"BagnonInventory1", -- Bagnon
+}
+
 -- The default UI's backpack window: the combined bag on Forever (when turned
--- on), otherwise whichever ContainerFrame holds bag 0.
+-- on), otherwise whichever ContainerFrame holds bag 0, otherwise another bag
+-- addon's main window.
 local function FindBackpackFrame()
 	local combined = _G.ContainerFrameCombinedBags
-	if combined and combined:IsShown() then
+	if combined and combined:IsVisible() then
 		return combined
 	end
 	for i = 1, NUM_CONTAINER_FRAMES or 13 do
 		local frame = _G["ContainerFrame" .. i]
-		if frame and frame:IsShown() and frame:GetID() == 0 then
+		if frame and frame:IsVisible() and frame:GetID() == 0 then
+			return frame
+		end
+	end
+	for _, name in ipairs(OTHER_BAG_FRAMES) do
+		local frame = _G[name]
+		if frame and frame.IsVisible and frame:IsVisible() then
 			return frame
 		end
 	end
 end
 
+-- Follow every bag window we can find opening and closing. Some bag addons
+-- create their windows late, so this runs again whenever we re-attach.
+local hooked = {}
+local function HookBagFrames()
+	local function Reattach()
+		C_Timer.After(0, ns.AttachBagButton)
+	end
+	local names = { "ContainerFrameCombinedBags" }
+	for i = 1, NUM_CONTAINER_FRAMES or 13 do
+		names[#names + 1] = "ContainerFrame" .. i
+	end
+	for _, name in ipairs(OTHER_BAG_FRAMES) do
+		names[#names + 1] = name
+	end
+	for _, name in ipairs(names) do
+		local frame = _G[name]
+		if frame and not hooked[name] and frame.HookScript then
+			hooked[name] = true
+			frame:HookScript("OnShow", Reattach)
+			frame:HookScript("OnHide", Reattach)
+		end
+	end
+end
+
+local function FloatingPoint()
+	local p = ns.db.bagButtonPoint
+	if type(p) == "table" and p[1] then
+		return p[1], UIParent, p[2], p[3], p[4]
+	end
+	return "BOTTOMRIGHT", UIParent, "BOTTOMRIGHT", -300, 140
+end
+
 function ns.AttachBagButton()
 	local button = ns.CreateBagButton()
+	HookBagFrames()
 	local target = ns.db.showBagButton and FindBackpackFrame()
-	if target then
+	button.floating = false
+	if ns.db.showBagButton and ns.db.floatingBagButton and not target then
+		-- no bag window to sit on: stay on screen where the player put it
+		button:SetParent(UIParent)
+		button:ClearAllPoints()
+		button:SetPoint(FloatingPoint())
+		button:SetFrameStrata("MEDIUM")
+		button.floating = true
+		ns.UpdateBagButton()
+		button:Show()
+	elseif target then
 		button:SetParent(target)
 		button:ClearAllPoints()
 		button:SetPoint("TOPRIGHT", target, "TOPLEFT", -4, -40)
@@ -364,22 +489,6 @@ function ns.UpdateBagButton()
 	end
 end
 
-local function HookBagFrames()
-	local function Reattach()
-		C_Timer.After(0, ns.AttachBagButton)
-	end
-	local frames = { _G.ContainerFrameCombinedBags }
-	for i = 1, NUM_CONTAINER_FRAMES or 13 do
-		frames[#frames + 1] = _G["ContainerFrame" .. i]
-	end
-	for _, frame in pairs(frames) do
-		if frame and frame.HookScript then
-			frame:HookScript("OnShow", Reattach)
-			frame:HookScript("OnHide", Reattach)
-		end
-	end
-end
-
 ---------------------------------------------------------------------------
 -- Refreshing
 ---------------------------------------------------------------------------
@@ -389,7 +498,13 @@ function ns.Refresh(now)
 	if now then
 		refreshQueued = false
 		ns.UpdatePanel()
-		ns.UpdateBagButton()
+		ns.AttachBagButton() -- also covers the bag icon settings changing
+		if ns.UpdateLists then
+			ns.UpdateLists()
+		end
+		if ns.UpdateSettings then
+			ns.UpdateSettings()
+		end
 		return
 	end
 	if not refreshQueued then
@@ -461,6 +576,13 @@ ns.RegisterEvent("BAG_UPDATE_DELAYED", function()
 	ns.Refresh()
 end)
 ns.RegisterEvent("ITEM_LOCK_CHANGED", function()
+	ns.Refresh()
+end)
+-- stack combining is offered again once combat ends
+ns.RegisterEvent("PLAYER_REGEN_ENABLED", function()
+	ns.Refresh()
+end)
+ns.RegisterEvent("PLAYER_REGEN_DISABLED", function()
 	ns.Refresh()
 end)
 

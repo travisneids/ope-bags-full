@@ -44,6 +44,10 @@ function ns.GeneralBags()
 	return bags
 end
 
+function ns.InCombat()
+	return InCombatLockdown and InCombatLockdown() or false
+end
+
 function ns.FreeSlots()
 	local free = 0
 	for _, bag in ipairs(ns.GeneralBags()) do
@@ -184,6 +188,9 @@ end
 -- Moves that top up the fullest partial stack of each item from the
 -- smallest ones. Returns the moves and how many slots they empty.
 function ns.PlanStacks(items)
+	if ns.StacksBlocked() then
+		return {}, 0
+	end
 	local groups = {}
 	for _, item in ipairs(items or ns.ScanItems()) do
 		if item.maxStack > 1 and item.count < item.maxStack and not item.locked and not item.pending then
@@ -250,7 +257,9 @@ function ns.Plan(goal)
 	local items = ns.ScanItems()
 	local free = ns.FreeSlots()
 	local plan = { free = free, goal = goal, need = math.max(0, goal - free), trash = {}, lost = 0, moves = {}, stackFreed = 0 }
-	if ns.db.combineStacks then
+	-- Not in combat: Forever applies Midnight's restrictions there, and a
+	-- blocked item move once left a stack on the cursor. Trashing still works.
+	if ns.db.combineStacks and not ns.InCombat() then
 		plan.moves, plan.stackFreed = ns.PlanStacks(items)
 	end
 	local candidates = ns.Candidates(items)

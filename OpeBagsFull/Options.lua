@@ -30,14 +30,22 @@ function ns.CreateSettings()
 	local function Checkbox(key, name, tooltip)
 		Settings.CreateCheckbox(category, Register(key, Settings.VarType.Boolean, name), tooltip)
 	end
-	local function Slider(key, name, min, max, tooltip)
-		local options = Settings.CreateSliderOptions(min, max, 1)
+	local function Slider(key, name, min, max, tooltip, step)
+		local options = Settings.CreateSliderOptions(min, max, step or 1)
 		if MinimalSliderWithSteppersMixin then
 			options:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right)
 		end
-		Settings.CreateSlider(category, Register(key, Settings.VarType.Number, name), options, tooltip)
+		local setting = Register(key, Settings.VarType.Number, name)
+		Settings.CreateSlider(category, setting, options, tooltip)
+		return setting
 	end
 
+	SectionHeader(layout, "Version " .. ns.Version())
+	if layout and CreateSettingsButtonInitializer then
+		layout:AddInitializer(CreateSettingsButtonInitializer("Settings window", "Open settings window", function()
+			ns.ShowSettings()
+		end, "Ope's own settings window stays open beside the game, so you can watch the Make room panel and lists change as you adjust things.", true))
+	end
 	SectionHeader(layout, "What can go")
 	Checkbox("includeCommon", "Include white items",
 		"Gray items always count as junk. Turn this on to also let white (common) items go, cheapest first. Bags, ammo, keys, class reagents and quest items are always kept.")
@@ -54,6 +62,40 @@ function ns.CreateSettings()
 	Checkbox("combineStacks", "Combine stacks first",
 		"Before trashing anything, merge partial stacks of the same item (free bag space, nothing lost).")
 
+	-- A button that opens the list manager (not on clients without the initializer).
+	if layout and CreateSettingsButtonInitializer then
+		layout:AddInitializer(CreateSettingsButtonInitializer("Keep and junk lists", "Manage lists", function()
+			ns.ShowLists()
+		end, "See every item on your keep and junk lists, remove items, or clear a list.", true))
+	end
+
+	SectionHeader(layout, "Look")
+	if Settings.CreateDropdown and Settings.CreateControlTextContainer then
+		local setting = Register("theme", Settings.VarType.String, "Theme")
+		if setting and setting.SetValueChangedCallback then
+			setting:SetValueChangedCallback(function()
+				ns.ApplyTheme()
+				ns.Refresh()
+			end)
+		end
+		Settings.CreateDropdown(category, setting, function()
+			local container = Settings.CreateControlTextContainer()
+			for _, choice in ipairs(ns.ThemeChoices()) do
+				container:Add(choice[1], choice[2])
+			end
+			return container:GetData()
+		end, "How Ope's windows look. Automatic uses ElvUI or EllesmereUI if you have one, otherwise Classic. ElvUI and EllesmereUI only appear when installed; switching away from them needs a /reload. Also: /ope theme <name>.")
+	end
+
+	local opacity = Slider("bgOpacity", "Window background opacity (%)", 20, 100,
+		"How see-through Ope's windows are. Applies to the Classic, Modern and Dark themes; ElvUI and EllesmereUI use their own transparency settings. Lower values show more of the game behind the window, which can make the text harder to read.",
+		5)
+	if opacity and opacity.SetValueChangedCallback then
+		opacity:SetValueChangedCallback(function()
+			ns.ApplyTheme()
+		end)
+	end
+
 	SectionHeader(layout, "Vendors and alerts")
 	Checkbox("autoSellJunk", "Sell junk at vendors automatically",
 		"When you open a vendor, sell all gray items and anything on your junk list. You can buy them back from the vendor's Buyback tab.")
@@ -63,17 +105,16 @@ function ns.CreateSettings()
 		"Print a warning when your free bag slots drop to this number. 0 turns it off.")
 	Checkbox("showBagButton", "Show the Ope icon on your backpack",
 		"Adds a bag icon beside the default backpack window showing your free slots. Click it to make room, Shift-click to trash the cheapest item.")
+	Checkbox("floatingBagButton", "Keep the Ope icon on screen (drag to move)",
+		"For bag addons Ope can't sit on: shows the icon by itself, wherever you drag it, whether or not bags are open. Ope attaches on its own to the default bags, EllesmereUI Bags, ElvUI, AdiBags, ArkInventory, Baganator and Bagnon.")
 
 	Settings.RegisterAddOnCategory(category)
 	ns.settingsCategory = category
 end
 
+-- Ope's own window (SettingsWindow.lua); the game's Options entry mirrors it.
 function ns.OpenSettings()
-	if ns.settingsCategory and Settings and Settings.OpenToCategory then
-		Settings.OpenToCategory(ns.settingsCategory:GetID())
-	else
-		ns.Print("The settings panel is not available on this client. Use /ope help.")
-	end
+	ns.ToggleSettings()
 end
 
 -- Addon compartment (the minimap drop-down), declared in the .toc.
@@ -113,11 +154,16 @@ local HELP = {
 	"/ope sell - sell junk (at a vendor)",
 	"/ope keep <item> / unkeep <item> - never trash an item",
 	"/ope junk <item> / unjunk <item> - always treat an item as junk",
-	"/ope lists - show your keep and junk lists",
+	"/ope lists - manage your keep and junk lists (/ope lists print shows them in chat)",
+	"/ope clear keep|junk - empty a list; /ope undo brings it back",
 	"/ope options - settings",
+	"/ope icons - pick the picture on the bag icon",
+	"/ope theme [name] - list or change the look (classic, modern, dark, elvui, ellesmere, auto)",
+	"/ope version - which version is installed, plus status",
 }
 
 local function Status()
+	ns.Print("Version " .. ns.Version() .. (ns.StacksBlocked() and " (stack combining is off: the game blocked it on this client build)" or "") .. ".")
 	local plan = ns.Plan()
 	ns.Print(("%d free slots, goal %d. %d item%s can go."):format(plan.free, plan.goal, plan.available,
 		plan.available == 1 and "" or "s"))
@@ -169,11 +215,52 @@ SlashCmdList.OPEBAGSFULL = function(msg)
 	elseif cmd == "unjunk" then
 		ListCommand("junk", false, rest, "removed from your junk list")
 	elseif cmd == "lists" or cmd == "list" then
-		ns.Print("Keep: " .. ListNames(ns.db.keep))
-		ns.Print("Junk: " .. ListNames(ns.db.trash))
+		if rest:lower() == "print" then
+			ns.Print("Keep: " .. ListNames(ns.db.keep))
+			ns.Print("Junk: " .. ListNames(ns.db.trash))
+		else
+			ns.ToggleLists()
+		end
+	elseif cmd == "clear" then
+		local which = rest:lower()
+		local list = (which == "keep" and "keep") or ((which == "junk" or which == "trash") and "trash") or nil
+		if not list then
+			ns.Print("Say which list: /ope clear keep or /ope clear junk. (/ope undo restores the last one.)")
+		else
+			local n = ns.ClearList(list)
+			if n == 0 then
+				ns.Print("Your " .. ns.ListName(list):lower() .. " list is already empty.")
+			else
+				ns.Print(("Cleared %d item%s from your %s list. /ope undo restores them."):format(n, n == 1 and "" or "s",
+					ns.ListName(list):lower()))
+			end
+		end
+	elseif cmd == "theme" then
+		local want = rest:lower()
+		if want == "" then
+			local names = {}
+			for _, choice in ipairs(ns.ThemeChoices()) do
+				names[#names + 1] = choice[1]
+			end
+			ns.Print(("Theme: %s (in use: %s). Choose with /ope theme <%s>."):format(ns.db.theme, ns.activeTheme or ns.ResolveTheme(),
+				table.concat(names, "|")))
+		elseif ns.SetTheme(want) then
+			ns.Print("Theme set to " .. want .. " (in use: " .. ns.activeTheme .. ").")
+		else
+			ns.Print("No theme called \"" .. rest .. "\" is available. Try /ope theme to list them.")
+		end
+	elseif cmd == "undo" then
+		local n = ns.UndoClear()
+		if n == 0 then
+			ns.Print("Nothing to undo.")
+		else
+			ns.Print(("Restored %d item%s."):format(n, n == 1 and "" or "s"))
+		end
 	elseif cmd == "options" or cmd == "config" or cmd == "settings" then
 		ns.OpenSettings()
-	elseif cmd == "status" then
+	elseif cmd == "icons" or cmd == "icon" then
+		ns.ToggleIconPicker()
+	elseif cmd == "status" or cmd == "version" then
 		Status()
 	else
 		for _, line in ipairs(HELP) do

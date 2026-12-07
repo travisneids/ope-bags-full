@@ -26,6 +26,11 @@ Combining stacks frees 1, then trash 2 (27c of vendor value).
   unless you say otherwise.
 - **Keep and junk lists**: *Keep* on any row (or `/ope keep <item>`) protects
   an item for good. `/ope junk <item>` makes an item always count as junk.
+  The **Lists** button (or `/ope lists`) opens a manager where you can see
+  everything on either list, remove single items, add by item ID or link, and
+  clear a whole list (it asks "are you sure?" first, and **Undo clear** is there if you change your mind).
+- **Themes**: matches **ElvUI** or **EllesmereUI** automatically if you use
+  one, or pick Classic, Modern or Dark yourself (see [Themes](#themes)).
 - **Sells junk at vendors** automatically (gray items and your junk list only).
   At a vendor, Make room and Trash sell instead of deleting.
 - **"Ope! Bag's full!"**: when you loot with full bags it plays a sound, names
@@ -74,12 +79,14 @@ cp -r OpeBagsFull "/mnt/c/Program Files (x86)/World of Warcraft/_classic_era_/In
 
 ## Usage
 
-- **Ope** icon beside the default backpack window: a bag icon with your free
-  slot count on it (red when you're nearly full). Click to open the panel,
-  Shift-click to trash the cheapest item, right-click for options. (Bag
-  replacement addons like Bagnon hide the default backpack; use the key
-  binding, `/ope` or the minimap addon menu instead.)
-- Options: **Esc → Options → AddOns → Ope! Bag's Full**.
+- **Ope** icon beside your backpack window: a bag icon with your free slot
+  count on it (red when you're nearly full). Click to open the panel,
+  Shift-click to trash the cheapest item, right-click for options. It sits on
+  the default bags, EllesmereUI Bags, ElvUI, AdiBags, ArkInventory, Baganator
+  and Bagnon. For any other bag addon, turn on **Keep the Ope icon on screen**
+  in the settings and drag the icon where you want it (or use the key binding,
+  `/ope` or the minimap addon menu).
+- Settings: the **Options** button, right-click on the bag icon or `/ope options` opens Ope's own settings window. It stays open beside the game and every change applies at once, so you can watch the panel and lists as you adjust. (**Esc → Options → AddOns → Ope! Bag's Full** has the same settings.)
 
 | Command | Does |
 | --- | --- |
@@ -91,10 +98,31 @@ cp -r OpeBagsFull "/mnt/c/Program Files (x86)/World of Warcraft/_classic_era_/In
 | `/ope sell` | sell junk (at a vendor) |
 | `/ope keep <item>` / `unkeep <item>` | never trash an item |
 | `/ope junk <item>` / `unjunk <item>` | always treat an item as junk |
-| `/ope lists` | show your keep and junk lists |
+| `/ope lists` | open the keep and junk list manager (`/ope lists print` lists them in chat) |
+| `/ope clear keep` / `clear junk` | empty a list |
+| `/ope undo` | bring back the list you just cleared |
+| `/ope theme [name]` | show or change the look |
+| `/ope version` | installed version, plus free slots and what's next (same as `/ope status`) |
 | `/ope status` | free slots, what's next, this session's totals |
 
 Shift-click an item into the chat box to fill in `<item>`.
+
+## Themes
+
+Choose one in the settings window or with `/ope theme <name>`:
+
+| Theme | Look |
+| --- | --- |
+| Automatic (default) | ElvUI if you have it, otherwise EllesmereUI if you have it, otherwise Classic |
+| Classic | The original dialog look |
+| Modern | A flat dark panel with a gold edge; buttons keep the game's own style |
+| Dark | A flat near-black panel with grey buttons |
+| ElvUI | Skinned by ElvUI itself (only offered when ElvUI is installed) |
+| EllesmereUI | Skinned by EllesmereUI itself (only offered when EllesmereUI is installed, and with its third-party skins turned on) |
+
+Classic, Modern and Dark change instantly. ElvUI and EllesmereUI skin the
+windows with their own code, which can't be undone while the game is running,
+so switching away from them offers a reload (or type `/reload`).
 
 ## Tests
 
@@ -131,6 +159,11 @@ Checked against Blizzard's UI source for both clients (Forever 1.60.1,
 Classic Era 1.15.9) but not yet in a live client:
 
 - Where the Ope icon sits next to the backpack window may need nudging.
+- The Modern and Dark themes recolor Blizzard's own art, and the ElvUI and
+  EllesmereUI themes call those addons' skinning; none of them have been
+  looked at in a live client yet.
+- Stack combining is skipped in combat, and turns itself off for the rest of a
+  game version if the game ever blocks Ope from moving items.
 - Deleting is permanent. Ope only ever deletes what the panel lists, and it
   checks the item on your cursor before each delete, but there's no undo.
   Sold items can be bought back from the vendor's Buyback tab.

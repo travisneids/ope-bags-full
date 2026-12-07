@@ -6,7 +6,9 @@ local addonName, ns = ...
 _G.OpeBagsFull = ns
 ns.addonName = addonName
 ns.TITLE = "Ope! Bag's Full"
-ns.ICON = "Interface\\Icons\\INV_Misc_Bag_10"
+-- Our own artwork (Media/OpeBag.tga, 128x128): a stuffed leather backpack, transparent background.
+ns.CUSTOM_ICON = "Interface\\AddOns\\OpeBagsFull\\Media\\OpeBag.tga"
+ns.ICON = ns.CUSTOM_ICON
 
 ns.defaults = {
 	goal = 5, -- free bag slots "Make room" aims for
@@ -19,6 +21,9 @@ ns.defaults = {
 	alertWhenFull = true,
 	lowSpaceWarning = 2, -- warn when this many free slots or fewer are left (0 = off)
 	showBagButton = true,
+	floatingBagButton = false, -- keep the icon on screen when no bag window is open
+	bgOpacity = 100, -- window background opacity in percent (Classic, Modern, Dark)
+	theme = "auto", -- "auto", "classic", "modern", "dark", "elvui" or "ellesmere"
 	keep = {}, -- itemID -> true: never trash
 	trash = {}, -- itemID -> true: always counts as junk
 }
@@ -29,6 +34,54 @@ ns.defaults = {
 
 function ns.Print(...)
 	print("|cffff9933Ope|r:", ...)
+end
+
+-- Yes/No popup. onAccept runs only if the player clicks yes. Returns false
+-- (and does nothing) if the client has no StaticPopup, so callers can fall back.
+function ns.Confirm(text, yes, no, onAccept)
+	if not (StaticPopupDialogs and StaticPopup_Show) then
+		return false
+	end
+	StaticPopupDialogs["OPEBAGSFULL_CONFIRM"] = StaticPopupDialogs["OPEBAGSFULL_CONFIRM"]
+		or {
+			text = "%s",
+			timeout = 0,
+			whileDead = true,
+			hideOnEscape = true,
+			exclusive = false,
+			preferredIndex = 3,
+			OnAccept = function(self, data)
+				data = data or (self and self.data)
+				if type(data) == "function" then
+					data()
+				end
+			end,
+		}
+	local dialog = StaticPopupDialogs["OPEBAGSFULL_CONFIRM"]
+	dialog.button1, dialog.button2 = yes, no
+	StaticPopup_Show("OPEBAGSFULL_CONFIRM", text, nil, onAccept)
+	return true
+end
+
+-- Every window and button we make goes through here so the theme (Themes.lua)
+-- can style it. kind: "panel", "button", "close", "editbox", "checkbox", "menu" (dropdown list) or "bagbutton".
+-- Returns the frame so calls can be chained.
+function ns.Skin(kind, frame)
+	if ns.RegisterSkin then
+		ns.RegisterSkin(kind, frame)
+	end
+	return frame
+end
+
+-- The version from the .toc. The release packager stamps the tag in; a copy
+-- straight from a checkout still has the placeholder, shown as "dev build".
+function ns.Version()
+	local get = (C_AddOns and C_AddOns.GetAddOnMetadata) or _G.GetAddOnMetadata
+	local version = get and get(addonName, "Version")
+	if type(version) ~= "string" or version == "" or version:find("@", 1, true) then
+		return "dev build"
+	end
+	return version
 end
 
 -- C_Item on both clients; the old global as a fallback.

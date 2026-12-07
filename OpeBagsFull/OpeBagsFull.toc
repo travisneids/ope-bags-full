@@ -7,12 +7,16 @@
 ## X-Curse-Project-ID: 1743312
 ## X-Wago-ID: b6mzQnKP
 ## SavedVariables: OpeBagsFullDB
-## IconTexture: Interface\Icons\INV_Misc_Bag_10
+## IconTexture: Interface\AddOns\OpeBagsFull\Media\OpeBag
 ## AddonCompartmentFunc: OpeBagsFull_OnAddonCompartmentClick
-## OptionalDeps: StashOrTrash
+## OptionalDeps: StashOrTrash, ElvUI, EllesmereUI
 
 Core.lua
+Themes.lua
 Bags.lua
 Actions.lua
+Lists.lua
+SettingsWindow.lua
+IconPicker.lua
 UI.lua
 Options.lua
